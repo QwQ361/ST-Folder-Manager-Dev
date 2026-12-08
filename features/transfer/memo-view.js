@@ -883,8 +883,13 @@ export function createEntryTransferMemoViewApiCore(deps) {
         batchProgress?.update(index + 1, `正在缝合：${summary}${notePart}`);
       };
 
-      // 记录每个目标已缝合的次数，用于索引偏移补偿
-      const targetInsertedCount = {};
+      // 记录每个目标「已插入的条目」及其规划插入点，用于索引偏移补偿。
+      //
+      // 旧实现每组只按「已缝合的组数」+1 补偿：当一个分组含多个条目时，
+      // 后续分组的插入点会被严重提前，导致条目落到错误位置、并被归入
+      // 错误的分组（柏宝箱归组因此全部落到同一个分组）。
+      // 正确做法是补偿「该插入点之前已插入的条目数」。
+      const targetInsertions = {};
 
       try {
         for (let i = 0; i < total; i++) {
@@ -909,22 +914,37 @@ export function createEntryTransferMemoViewApiCore(deps) {
           }
 
           const key = `${targetType}::${targetName}`;
-          const alreadyInserted = targetInsertedCount[key] || 0;
-          targetInsertedCount[key] = alreadyInserted + 1;
+          const insertions = targetInsertions[key] || [];
+          const normalized = Number.isInteger(insertIndex)
+            ? insertIndex
+            : currentItems.length;
+          const groupEntryCount = Array.isArray(group?.entries)
+            ? group.entries.length
+            : 0;
 
           // 计算实际插入位置（仅数字位置需补偿，append 不受影响）
           let finalIndex;
           if (append) {
             finalIndex = currentItems.length;
           } else {
-            const normalized = Number.isInteger(insertIndex)
-              ? insertIndex
-              : currentItems.length;
-            finalIndex = normalized + alreadyInserted;
+            // 只补偿「规划插入点在当前插入点之前（含同点）」的已缝合条目数。
+            const offset = insertions
+              .filter((item) => item.index <= normalized)
+              .reduce((sum, item) => sum + item.size, 0);
+            finalIndex = normalized + offset;
             // 不超过当前目标条目总数（含此前已插入）
-            const maxIndex = currentItems.length + alreadyInserted;
-            if (finalIndex > maxIndex) finalIndex = maxIndex;
+            if (finalIndex > currentItems.length) {
+              finalIndex = currentItems.length;
+            }
           }
+
+          // 记录本次插入，供后续分组做偏移补偿
+          //（append 视为排在最后，不影响其它插入点的补偿）
+          insertions.push({
+            index: append ? Number.POSITIVE_INFINITY : normalized,
+            size: groupEntryCount,
+          });
+          targetInsertions[key] = insertions;
 
           let transferResult = null;
           try {
